@@ -8,6 +8,23 @@ function cookies(req){return Object.fromEntries((req.headers.get('cookie')||'').
 const authCookie=(name,value,maxAge)=>`${name}=${encodeURIComponent(value)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
 const validOrigin=(request,url)=>{const origin=request.headers.get('origin');return !origin||origin===url.origin};
 const pathsafe=id=>/^[a-zA-Z0-9_-]{1,100}$/.test(id);
+// Workers AI can return a JSON object for JSON Mode or a JSON string on some runtimes.
+const AI_MODEL='@cf/meta/llama-3.3-70b-instruct-fp8-fast';
+function extractTaskTitles(result){
+  let value=result&&typeof result==='object'&&'response' in result?result.response:result;
+  if(typeof value==='string'){
+    const cleaned=value.trim().replace(/^\`\`\`(?:json)?\s*/i,'').replace(/\s*\`\`\`$/,'');
+    try{value=JSON.parse(cleaned)}catch{
+      const candidate=cleaned.match(/\{[\s\S]*\}/)?.[0]||cleaned.match(/\[[\s\S]*\]/)?.[0];
+      if(!candidate)return [];
+      try{value=JSON.parse(candidate)}catch{return []}
+    }
+  }
+  const titles=Array.isArray(value)?value:value?.tasks;
+  if(!Array.isArray(titles))return [];
+  return [...new Set(titles.filter(t=>typeof t==='string').map(t=>t.trim()).filter(Boolean).map(t=>t.slice(0,240)))].slice(0,8);
+}
+
 export default {async fetch(request,env){const url=new URL(request.url),path=url.pathname,method=request.method;
 try{
  if(path==='/auth/google'&&method==='GET'){
@@ -29,6 +46,7 @@ try{
   const ready=names.has('users')&&names.has('tasks');
   return json({ready},ready?200:503);
  }
+ if(path==='/api/ai/status'&&method==='GET')return json({bindingConfigured:typeof env.AI?.run==='function',model:AI_MODEL});
  if(!path.startsWith('/api/'))return env.ASSETS.fetch(request);
  if(method!=='GET'&&!validOrigin(request,url))return json({error:'Forbidden origin'},403);
  if(path==='/api/logout'&&method==='POST')return json({ok:true},200,{'set-cookie':authCookie('session','',0)});
@@ -39,10 +57,34 @@ try{
  if(path==='/api/tasks'&&method==='POST'){const x=await request.json();if(typeof x.title!=='string'||!x.title.trim()||x.title.length>240||!pathsafe(x.id)||x.status!=='todo')return json({error:'Invalid task'},400);await env.DB.prepare('INSERT INTO tasks (id,user_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?)').bind(x.id,userId,x.title.trim(),'todo',Date.now(),Date.now()).run();return json({ok:true},201)}
  const match=path.match(/^\/api\/tasks\/([^/]+)$/);if(match){const id=decodeURIComponent(match[1]);if(!pathsafe(id))return json({error:'Invalid ID'},400);if(method==='PATCH'){const x=await request.json();if(!['todo','doing','done'].includes(x.status))return json({error:'Invalid status'},400);const r=await env.DB.prepare('UPDATE tasks SET status=?,updated_at=? WHERE id=? AND user_id=?').bind(x.status,Date.now(),id,userId).run();return r.meta.changes?json({ok:true}):json({error:'Not found'},404)}if(method==='DELETE'){const r=await env.DB.prepare('DELETE FROM tasks WHERE id=? AND user_id=?').bind(id,userId).run();return r.meta.changes?json({ok:true}):json({error:'Not found'},404)}}
  if(path==='/api/ai/parse'&&method==='POST'){
-  const data=await request.json();if(typeof data.text!=='string'||!data.text.trim()||data.text.length>2000)return json({error:'入力は1〜2000文字にしてください'},400);
-  const output=await env.AI.run('@cf/meta/llama-3.1-8b-instruct',{messages:[{role:'system',content:'You turn Japanese notes into concrete, short, actionable to-do titles. Return ONLY a JSON array of Japanese strings, maximum 8 items. Do not include markdown, explanations, or personal data not supplied.'},{role:'user',content:data.text}],max_tokens:450,temperature:0.2});const raw=typeof output==='string'?output:output.response||'';const match=raw.match(/\[[\s\S]*?\]/);if(!match)return json({error:'AIの出力を読み取れませんでした'},502);let titles;try{titles=JSON.parse(match[0])}catch{return json({error:'AIの出力形式が不正です'},502)}if(!Array.isArray(titles))return json({error:'AIの出力形式が不正です'},502);titles=titles.filter(s=>typeof s==='string'&&s.trim()).slice(0,8).map(s=>s.trim().slice(0,240));return json({tasks:titles})
+  let data;
+  try{data=await request.json()}catch{return json({error:'入力形式が正しくありません'},400)}
+  if(typeof data?.text!=='string'||!data.text.trim()||data.text.length>2000)return json({error:'入力は1〜2000文字にしてください'},400);
+  if(typeof env.AI?.run!=='function')return json({error:'Workers AIが接続されていません。CloudflareのAIバインディングを確認してください。'},503);
+  try{
+    const output=await env.AI.run(AI_MODEL,{
+      messages:[
+        {role:'system',content:'You convert user notes written in Japanese into actionable, concise task titles in Japanese. Return a JSON object with only a tasks property containing 1 to 8 short strings. Break complex notes into specific tasks. Do not include explanations.'},
+        {role:'user',content:data.text.trim()}
+      ],
+      response_format:{type:'json_schema',json_schema:{
+        type:'object',
+        properties:{tasks:{type:'array',items:{type:'string'}}},
+        required:['tasks']
+      }},
+      max_tokens:512,
+      temperature:0.2
+    });
+    const titles=extractTaskTitles(output);
+    if(titles.length===0)return json({error:'AIの回答をタスクに変換できませんでした。内容を変えて再試行してください。'},502);
+    return json({tasks:titles});
+  }catch(e){
+    console.error('Workers AI task parsing failed',e);
+    if(e?.status===429||/rate.?limit|quota|usage limit/i.test(String(e?.message||'')))return json({error:'Workers AIの利用上限に達しました。時間をおいて再試行してください。'},429);
+    return json({error:'Workers AIの処理に失敗しました。AI設定と利用状況を確認してください。'},502);
+  }
  }
  return json({error:'Not found'},404);
 }catch(e){console.error('request error',e);return json({error:'リクエストを処理できませんでした'},500)}
 }};
-export {sign,verify,pathsafe};
+export {sign,verify,pathsafe,extractTaskTitles,AI_MODEL};
