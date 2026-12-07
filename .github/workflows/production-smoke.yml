@@ -1,0 +1,21 @@
+name: Glass Tasks Production Smoke
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/production-smoke.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify public app, D1 and Google OAuth redirect
+        run: node --test tests/production-smoke.test.js
