@@ -22,6 +22,13 @@ try{
   await env.DB.prepare('INSERT INTO users(id,email,name,created_at) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET email=excluded.email,name=excluded.name').bind(user.sub,user.email,user.name||user.email,Date.now()).run();const session=await sign({sub:user.sub,exp:Date.now()+7*86400000},env.SESSION_SECRET);
   return new Response(null,{status:302,headers:{location:'/', 'set-cookie':authCookie('session',session,7*86400)}})
  }
+ if(path==='/api/health'&&method==='GET'){
+  if(!env.DB)return json({ready:false},503);
+  const result=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('users','tasks')").all();
+  const names=new Set(result.results.map(row=>row.name));
+  const ready=names.has('users')&&names.has('tasks');
+  return json({ready},ready?200:503);
+ }
  if(!path.startsWith('/api/'))return env.ASSETS.fetch(request);
  if(method!=='GET'&&!validOrigin(request,url))return json({error:'Forbidden origin'},403);
  if(path==='/api/logout'&&method==='POST')return json({ok:true},200,{'set-cookie':authCookie('session','',0)});
