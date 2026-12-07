@@ -29,3 +29,11 @@ test('Google OAuth is configured with correct callback', async () => {
   assert.equal(redirect.searchParams.get('redirect_uri'), base + '/auth/callback');
   assert.ok(response.headers.get('set-cookie')?.includes('oauth_state='));
 });
+
+test('Workers AI binding is configured in production', async () => {
+  const response = await get('/api/ai/status');
+  assert.equal(response.status, 200, 'Expected AI status endpoint 200, got ' + response.status);
+  const data = await response.json();
+  assert.equal(data.bindingConfigured, true, 'Missing Workers AI binding on live Worker');
+  assert.equal(data.model, '@cf/meta/llama-3.3-70b-instruct-fp8-fast', 'Production model not updated');
+});
