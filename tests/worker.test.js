@@ -43,3 +43,49 @@ test('Google auth endpoint requires OAuth secrets', async () => {
   const response = await worker.fetch(new Request('https://example.test/auth/google'), {});
   assert.equal(response.status, 503);
 });
+
+test('AI status reports binding without exposing secrets',async()=>{
+  const absent=await worker.fetch(new Request('https://example.test/api/ai/status'),{});
+  assert.deepEqual(await absent.json(),{bindingConfigured:false,model:'@cf/meta/llama-3.3-70b-instruct-fp8-fast'});
+  const present=await worker.fetch(new Request('https://example.test/api/ai/status'),{AI:{run:async()=>({})}});
+  assert.equal((await present.json()).bindingConfigured,true);
+});
+const aiRequest=async(env,text='旅行の予約と持ち物の確認')=>{
+  const token=await sign({sub:'tester',exp:Date.now()+60000},'test-secret');
+  return worker.fetch(new Request('https://example.test/api/ai/parse',{
+    method:'POST',
+    headers:{origin:'https://example.test',cookie:'session='+encodeURIComponent(token),'content-type':'application/json'},
+    body:JSON.stringify({text})
+  }),{SESSION_SECRET:'test-secret',...env});
+};
+test('task splitting uses active JSON Mode model and parses object response',async()=>{
+  let called;
+  const r=await aiRequest({AI:{run:async(model,request)=>{
+    called={model,request};
+    return {response:{tasks:[' 旅館を予約する ','持ち物を確認する','旅館を予約する']}};
+  }}});
+  assert.equal(r.status,200);
+  assert.deepEqual(await r.json(),{tasks:['旅館を予約する','持ち物を確認する']});
+  assert.equal(called.model,'@cf/meta/llama-3.3-70b-instruct-fp8-fast');
+  assert.equal(called.request.response_format.type,'json_schema');
+  assert.equal(called.request.response_format.json_schema.properties.tasks.type,'array');
+});
+test('task splitting accepts JSON string response',async()=>{
+  const r=await aiRequest({AI:{run:async()=>({response:'{"tasks":["会議資料を作成","上司に提出"]}'})}});
+  assert.equal(r.status,200);
+  assert.deepEqual(await r.json(),{tasks:['会議資料を作成','上司に提出']});
+});
+test('task splitting fails clearly when AI binding is missing',async()=>{
+  const r=await aiRequest({});
+  assert.equal(r.status,503);
+  assert.match((await r.json()).error,/Workers AI/);
+});
+test('task splitting rejects invalid empty responses',async()=>{
+  const r=await aiRequest({AI:{run:async()=>({response:'invalid'})}});
+  assert.equal(r.status,502);
+});
+test('task splitting sanitizes upstream model errors',async()=>{
+  const r=await aiRequest({AI:{run:async()=>{throw Error('model unavailable internal details')}}});
+  assert.equal(r.status,502);
+  assert.doesNotMatch((await r.json()).error,/internal details/);
+});
