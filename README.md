@@ -20,14 +20,24 @@ iOS Safari first / desktop responsive task manager with immediate input, swipe t
    npx wrangler secret put GOOGLE_CLIENT_SECRET
    npx wrangler secret put SESSION_SECRET
    ```
-4. Run:
+4. Apply the D1 schema before testing login. Either execute `schema.sql` in D1 Console (Storage & databases > D1 > glass-task-db > Console) or run `npm run db:remote` with an authenticated Wrangler session. Never use a local-only migration for production.
+
+   Verify schema in Console:
+   ```sql
+   SELECT name FROM sqlite_master WHERE type='table' AND name IN ('users','tasks') ORDER BY name;
+   ```
+   Both rows must be present.
+
+5. Run:
    ```bash
    npm install
    npm test
    npm run db:remote
    npm run deploy
    ```
-5. In Cloudflare Workers Build settings, connect the GitHub repository and configure build/deploy according to Wrangler. Do not publish before valid D1 bindings and secrets are present.
+6. In Cloudflare Workers Build settings, connect the GitHub repository and configure build/deploy according to Wrangler. Do not publish before valid D1 bindings and secrets are present.
+
+After deploying, visit `https://glass-tasks.wsb9pgpzgj.workers.dev/api/health` without logging in. Expected response: `{"ready":true}` with HTTP 200. HTTP 503 means the database binding or schema is not ready. The endpoint does not expose any task or personal data.
 
 Local frontend preview: run `python3 -m http.server 4173 --directory public`. Local preview stores tasks in the browser; production uses D1 after Google authentication.
 
