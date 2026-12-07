@@ -4,6 +4,9 @@ on:
     branches: [main]
     paths:
       - .github/workflows/production-smoke.yml
+      - tests/production-smoke.test.js
+      - src/worker.js
+      - wrangler.jsonc
   workflow_dispatch:
 permissions:
   contents: read
